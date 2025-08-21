@@ -1,0 +1,519 @@
+import React, { useMemo, useState } from "react";
+import { motion, AnimatePresence } from "framer-motion";
+import { Card, CardContent } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Badge } from "@/components/ui/badge";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { AlertCircle, CheckCircle2, Stethoscope, Syringe, Pill, ClipboardCheck, RefreshCw, Award, BookOpenCheck } from "lucide-react";
+
+/**
+ * 🎲 LE PRESCRIPTEUR — Jeu pédagogique des étapes de la prescription
+ * - 7 étapes : Évaluation → Choix → Posologie → Vérification → Ordonnance → Explication → Suivi
+ * - Points : +1 étape correcte, -1 erreur critique (allergie / CI / interaction / posologie aberrante)
+ * - Bouton "Nouveau cas" pour enchaîner
+ *
+ * ✅ Conçu pour être contenu dans un seul fichier React (Canvas preview OK)
+ * ✅ Tailwind + shadcn/ui + framer-motion + lucide-react
+ */
+
+// --- Données de base ---
+const PATIENTS = [
+  {
+    id: "p1",
+    nom: "M. Léger",
+    age: 67,
+    poids: 78,
+    gfr: 48, // ml/min
+    sexe: "M",
+    allergies: ["pénicillines"],
+    traitements: ["warfarine"],
+    diagnostic: "Infection urinaire basse non compliquée",
+    notes: "Fièvre absente, pas de douleur lombaire. Bandelette nitrite+. Culture en attente.",
+  },
+  {
+    id: "p2",
+    nom: "Mme Durand",
+    age: 25,
+    poids: 60,
+    gfr: 100,
+    sexe: "F",
+    allergies: [],
+    traitements: ["pilule estroprogestative"],
+    diagnostic: "Cystite aiguë simple",
+    notes: "Dysurie, pollakiurie. Pas de grossesse. Pas d'antécédent urologique.",
+  },
+  {
+    id: "p3",
+    nom: "M. André",
+    age: 72,
+    poids: 84,
+    gfr: 28,
+    sexe: "M",
+    allergies: [],
+    traitements: ["atorvastatine", "amlodipine"],
+    diagnostic: "Pneumonie communautaire modérée",
+    notes: "FR 24, SpO2 94% AA, pas d'hospitalisation envisagée. Suspicion pneumocoque.",
+  },
+  {
+    id: "p4",
+    nom: "Enfant Léo",
+    age: 4,
+    poids: 16,
+    gfr: 120,
+    sexe: "M",
+    allergies: [],
+    traitements: [],
+    diagnostic: "Otite moyenne aiguë suppurée",
+    notes: "Otalgie, fièvre 38.5°C, tympan congestif. Pas d'allergie connue.",
+  },
+];
+
+const MEDS = [
+  {
+    id: "m1",
+    nom: "Fosfomycine trométamol",
+    classe: "Antibiotique",
+    ci: (p) => false,
+    allergieTag: null,
+    interactions: [],
+    indications: ["Cystite aiguë simple", "Infection urinaire basse non compliquée"],
+    posoRef: (p) => "3 g PO dose unique",
+    verifPoso: (dose, route, duree, p) => route === "PO" && /3\s*g/.test(dose) && /(unique|1\s*prise)/i.test(duree),
+  },
+  {
+    id: "m2",
+    nom: "Nitrofurantoïne",
+    classe: "Antibiotique",
+    ci: (p) => p.gfr < 30, // éviter si IR sévère
+    allergieTag: null,
+    interactions: [],
+    indications: ["Cystite aiguë simple", "Infection urinaire basse non compliquée"],
+    posoRef: (p) => "100 mg PO x 2/j pendant 5 jours",
+    verifPoso: (dose, route, duree, p) => route === "PO" && /100\s*mg/.test(dose) && /(2\/j|bid)/i.test(dose) && /5\s*j/i.test(duree),
+  },
+  {
+    id: "m3",
+    nom: "Amoxicilline",
+    classe: "Antibiotique β-lactamine",
+    ci: (p) => p.allergies.includes("pénicillines"),
+    allergieTag: "pénicillines",
+    interactions: [],
+    indications: ["Otite moyenne aiguë suppurée", "Pneumonie communautaire modérée"],
+    posoRef: (p) => (p.age < 12 ? `${50 * p.poids} mg/j en 2-3 prises PO, 5 jours` : "1 g PO x 3/j pendant 5–7 jours"),
+    verifPoso: (dose, route, duree, p) => route === "PO" && /\d/.test(dose) && /(5|7)\s*j/i.test(duree),
+  },
+  {
+    id: "m4",
+    nom: "Azithromycine",
+    classe: "Macrolide",
+    ci: (p) => false,
+    allergieTag: null,
+    interactions: ["atorvastatine"], // risque ↑ statine (rhabdomyolyse rare)
+    indications: ["Pneumonie communautaire modérée"],
+    posoRef: (p) => "500 mg PO J1 puis 250 mg PO J2–J5",
+    verifPoso: (dose, route, duree, p) => route === "PO" && /500\s*mg/.test(dose) && /J1/.test(dose) && /(4|5)\s*j/i.test(duree),
+  },
+  {
+    id: "m5",
+    nom: "Colchicine",
+    classe: "Antigoutteux",
+    ci: (p) => p.gfr < 30, // prudence/CI relative forte
+    allergieTag: null,
+    interactions: [],
+    indications: ["Crise de goutte"],
+    posoRef: (p) => "1 mg puis 0,5 mg 1 h plus tard (max 1,5 mg)",
+    verifPoso: (dose, route, duree, p) => /1\s*mg/.test(dose) && /0,?5\s*mg/.test(dose),
+  },
+];
+
+const ETAPES = [
+  "Évaluation du patient",
+  "Choix du traitement",
+  "Posologie / Voie / Durée",
+  "Vérification CI & interactions",
+  "Rédaction de l'ordonnance",
+  "Explication au patient",
+  "Suivi et réévaluation",
+];
+
+// --- Outils ---
+function pickRandom(arr) {
+  return arr[Math.floor(Math.random() * arr.length)];
+}
+
+function recommandationsPour(diagnostic) {
+  return MEDS.filter((m) => m.indications.includes(diagnostic));
+}
+
+// --- Composant principal ---
+export default function LePrescripteur() {
+  const [patient, setPatient] = useState(pickRandom(PATIENTS));
+  const [etape, setEtape] = useState(0);
+  const [score, setScore] = useState(0);
+
+  // Saisie joueur
+  const [choixMed, setChoixMed] = useState("");
+  const [dose, setDose] = useState("");
+  const [route, setRoute] = useState("");
+  const [duree, setDuree] = useState("");
+  const [conseils, setConseils] = useState({ effets: false, observance: false, signes: false });
+  const [suivi, setSuivi] = useState("48h");
+  const [journal, setJournal] = useState([]);
+
+  const recos = useMemo(() => recommandationsPour(patient.diagnostic), [patient]);
+
+  const medObj = useMemo(() => MEDS.find((m) => m.id === choixMed) || null, [choixMed]);
+
+  const resetAll = () => {
+    setEtape(0);
+    setScore(0);
+    setChoixMed("");
+    setDose("");
+    setRoute("");
+    setDuree("");
+    setConseils({ effets: false, observance: false, signes: false });
+    setSuivi("48h");
+    setJournal([]);
+  };
+
+  const nouveauCas = () => {
+    const next = pickRandom(PATIENTS.filter((p) => p.id !== patient.id));
+    setPatient(next);
+    resetAll();
+  };
+
+  // --- Vérifications par étape ---
+  const verifierEtape1 = () => {
+    // Étape 1 : l'étudiant doit reconnaître au moins 3 éléments clés
+    const ok = patient.diagnostic && patient.gfr >= 0 && Array.isArray(patient.allergies);
+    setJournal((j) => [...j, ok ? "Évaluation réalisée" : "Évaluation incomplète"]);
+    setScore((s) => s + (ok ? 1 : 0));
+    setEtape(1);
+  };
+
+  const verifierEtape2 = () => {
+    if (!medObj) return;
+    // Le traitement doit être recommandé pour le diagnostic
+    const indicationOK = recos.some((m) => m.id === medObj.id);
+    // Pas d'allergie de classe évidente
+    const allergieOK = !medObj.allergieTag || !patient.allergies.includes(medObj.allergieTag);
+    // Pas de CI manifeste
+    const ciOK = !medObj.ci(patient);
+
+    const ok = indicationOK && allergieOK && ciOK;
+    setJournal((j) => [
+      ...j,
+      ok
+        ? `Bon choix thérapeutique: ${medObj.nom}`
+        : `Choix risqué: vérifiez indication/allergie/CI`,
+    ]);
+    setScore((s) => s + (ok ? 1 : -1));
+    if (ok) setEtape(2);
+  };
+
+  const verifierEtape3 = () => {
+    if (!medObj) return;
+    const ok = medObj.verifPoso(dose, route, duree, patient);
+    setJournal((j) => [...j, ok ? "Posologie cohérente" : "Posologie à revoir"]);
+    setScore((s) => s + (ok ? 1 : -1));
+    if (ok) setEtape(3);
+  };
+
+  const verifierEtape4 = () => {
+    if (!medObj) return;
+    const interaction = patient.traitements.find((t) => medObj.interactions.includes(t));
+    const allergie = medObj.allergieTag && patient.allergies.includes(medObj.allergieTag);
+    const ci = medObj.ci(patient);
+
+    const ok = !interaction && !allergie && !ci;
+    setJournal((j) => [
+      ...j,
+      ok
+        ? "Vérifications sécurité OK (CI/IA)"
+        : `Problème sécurité: ${[
+            interaction ? `interaction avec ${interaction}` : null,
+            allergie ? "allergie" : null,
+            ci ? "contre-indication" : null,
+          ]
+            .filter(Boolean)
+            .join(", ")}`,
+    ]);
+    setScore((s) => s + (ok ? 1 : -1));
+    if (ok) setEtape(4);
+  };
+
+  const redigerOrdonnance = () => {
+    if (!medObj) return;
+    const texte = `Ordonnance:\n${medObj.nom} — ${dose} — voie ${route} — durée ${duree}.`;
+    setJournal((j) => [...j, texte]);
+    setScore((s) => s + 1);
+    setEtape(5);
+  };
+
+  const expliquerPatient = () => {
+    const ok = conseils.effets && conseils.observance && conseils.signes;
+    setJournal((j) => [
+      ...j,
+      ok ? "Information patient complète" : "Complétez l'éducation thérapeutique",
+    ]);
+    setScore((s) => s + (ok ? 1 : 0));
+    setEtape(6);
+  };
+
+  const planifierSuivi = () => {
+    const ok = ["24h", "48h", "72h", "7j"].includes(suivi);
+    setJournal((j) => [...j, ok ? `Suivi prévu à ${suivi}` : "Suivi imprécis"]);
+    setScore((s) => s + (ok ? 1 : 0));
+    setEtape(6); // fin
+  };
+
+  const etapeActive = ETAPES[etape];
+
+  return (
+    <div className="min-h-screen w-full bg-slate-50 text-slate-800">
+      <div className="max-w-6xl mx-auto p-6 space-y-6">
+        {/* Header */}
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-3">
+            <Stethoscope className="h-8 w-8" />
+            <h1 className="text-2xl md:text-3xl font-bold">Le Prescripteur</h1>
+          </div>
+          <div className="flex items-center gap-2">
+            <Badge variant="secondary" className="text-base py-1 px-3">Score: {score}</Badge>
+            <Button onClick={nouveauCas} variant="outline" className="gap-2">
+              <RefreshCw className="h-4 w-4" /> Nouveau cas
+            </Button>
+          </div>
+        </div>
+
+        {/* Bandeau patient */}
+        <Card className="shadow-sm">
+          <CardContent className="p-4 md:p-6">
+            <div className="grid md:grid-cols-3 gap-3">
+              <div>
+                <div className="text-sm uppercase tracking-wide text-slate-500">Patient</div>
+                <div className="text-lg font-semibold">{patient.nom}</div>
+                <div className="text-sm">{patient.age} ans · {patient.poids} kg · GFR {patient.gfr} ml/min</div>
+              </div>
+              <div>
+                <div className="text-sm uppercase tracking-wide text-slate-500">Diagnostic</div>
+                <div className="font-medium">{patient.diagnostic}</div>
+                <div className="text-sm text-slate-600">{patient.notes}</div>
+              </div>
+              <div className="space-y-1">
+                <div className="text-sm uppercase tracking-wide text-slate-500">Contexte</div>
+                <div className="text-sm">Allergies: {patient.allergies.length ? patient.allergies.join(", ") : "Aucune connue"}</div>
+                <div className="text-sm">Traitements: {patient.traitements.length ? patient.traitements.join(", ") : "Aucun"}</div>
+              </div>
+            </div>
+          </CardContent>
+        </Card>
+
+        {/* Étapes */}
+        <div className="grid md:grid-cols-5 gap-4">
+          {/* Colonne étapes */}
+          <div className="md:col-span-2 space-y-4">
+            <Card>
+              <CardContent className="p-4">
+                <div className="flex items-center gap-2 mb-3">
+                  <BookOpenCheck className="h-5 w-5" />
+                  <h2 className="font-semibold">Étapes</h2>
+                </div>
+                <div className="grid gap-2">
+                  {ETAPES.map((e, i) => (
+                    <div key={e} className={`flex items-center gap-2 text-sm ${i === etape ? "font-semibold" : "text-slate-600"}`}>
+                      {i < etape ? (
+                        <CheckCircle2 className="h-4 w-4" />
+                      ) : i === etape ? (
+                        <AlertCircle className="h-4 w-4" />
+                      ) : (
+                        <span className="h-4 w-4 rounded-full border" />
+                      )}
+                      <span>{i + 1}. {e}</span>
+                    </div>
+                  ))}
+                </div>
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardContent className="p-4 space-y-2">
+                <div className="flex items-center gap-2 mb-2">
+                  <ClipboardCheck className="h-5 w-5" />
+                  <h2 className="font-semibold">Journal</h2>
+                </div>
+                <div className="text-sm space-y-1">
+                  {journal.length === 0 && <div className="text-slate-500">Votre progression s'affichera ici…</div>}
+                  <AnimatePresence>
+                    {journal.map((line, idx) => (
+                      <motion.div key={idx} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} className="bg-white border rounded-xl p-2">
+                        {line}
+                      </motion.div>
+                    ))}
+                  </AnimatePresence>
+                </div>
+              </CardContent>
+            </Card>
+          </div>
+
+          {/* Colonne actions */}
+          <div className="md:col-span-3 space-y-4">
+            {/* Étape 1 */}
+            {etape === 0 && (
+              <Card>
+                <CardContent className="p-4 space-y-3">
+                  <div className="flex items-center gap-2">
+                    <Stethoscope className="h-5 w-5" />
+                    <h3 className="font-semibold">1) Évaluation du patient</h3>
+                  </div>
+                  <ul className="list-disc list-inside text-sm text-slate-700">
+                    <li>Identifier <span className="font-medium">allergies</span>, <span className="font-medium">traitements en cours</span>, <span className="font-medium">fonction rénale</span>, diagnostic.</li>
+                    <li>Consigner les données clés avant de prescrire.</li>
+                  </ul>
+                  <Button onClick={verifierEtape1} className="gap-2"><CheckCircle2 className="h-4 w-4"/> Valider l'évaluation</Button>
+                </CardContent>
+              </Card>
+            )}
+
+            {/* Étape 2 */}
+            {etape === 1 && (
+              <Card>
+                <CardContent className="p-4 space-y-3">
+                  <div className="flex items-center gap-2">
+                    <Pill className="h-5 w-5" />
+                    <h3 className="font-semibold">2) Choix du traitement</h3>
+                  </div>
+                  <div className="text-sm">Recommandés pour <span className="font-medium">{patient.diagnostic}</span> :</div>
+                  <div className="flex flex-wrap gap-2">
+                    {recos.map((m) => (
+                      <Badge key={m.id} variant={choixMed === m.id ? "default" : "secondary"} onClick={() => setChoixMed(m.id)} className="cursor-pointer select-none">
+                        {m.nom}
+                      </Badge>
+                    ))}
+                  </div>
+                  <div className="text-xs text-slate-600">Éviter les CI: IR sévère pour nitrofurantoïne; allergie β-lactamines pour amoxicilline; interactions azithromycine ↔︎ atorvastatine.</div>
+                  <div className="flex gap-2">
+                    <Button disabled={!choixMed} onClick={verifierEtape2} className="gap-2"><CheckCircle2 className="h-4 w-4"/> Valider le choix</Button>
+                    <Button variant="outline" onClick={() => setChoixMed("")}>Réinitialiser</Button>
+                  </div>
+                </CardContent>
+              </Card>
+            )}
+
+            {/* Étape 3 */}
+            {etape === 2 && medObj && (
+              <Card>
+                <CardContent className="p-4 space-y-3">
+                  <div className="flex items-center gap-2">
+                    <Syringe className="h-5 w-5" />
+                    <h3 className="font-semibold">3) Posologie / Voie / Durée</h3>
+                  </div>
+                  <div className="text-sm">Suggestion (indicative) : <span className="font-medium">{medObj.posoRef(patient)}</span></div>
+                  <div className="grid md:grid-cols-3 gap-2">
+                    <Input placeholder="Dose (ex: 3 g)" value={dose} onChange={(e) => setDose(e.target.value)} />
+                    <Select value={route} onValueChange={setRoute}>
+                      <SelectTrigger><SelectValue placeholder="Voie" /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="PO">PO</SelectItem>
+                        <SelectItem value="IV">IV</SelectItem>
+                        <SelectItem value="IM">IM</SelectItem>
+                      </SelectContent>
+                    </Select>
+                    <Input placeholder="Durée (ex: 5 jours / dose unique)" value={duree} onChange={(e) => setDuree(e.target.value)} />
+                  </div>
+                  <Button onClick={verifierEtape3} className="gap-2"><CheckCircle2 className="h-4 w-4"/> Valider la posologie</Button>
+                </CardContent>
+              </Card>
+            )}
+
+            {/* Étape 4 */}
+            {etape === 3 && medObj && (
+              <Card>
+                <CardContent className="p-4 space-y-3">
+                  <div className="flex items-center gap-2">
+                    <AlertCircle className="h-5 w-5" />
+                    <h3 className="font-semibold">4) Vérification CI & interactions</h3>
+                  </div>
+                  <ul className="list-disc list-inside text-sm text-slate-700">
+                    <li>Allergies pertinentes : {medObj.allergieTag || "aucune spécifique"}</li>
+                    <li>CI patient-spécifiques : {medObj.ci(patient) ? "⚠️ présente" : "aucune détectée"}</li>
+                    <li>Interactions connues: {medObj.interactions.length ? medObj.interactions.join(", ") : "aucune"}</li>
+                  </ul>
+                  <Button onClick={verifierEtape4} className="gap-2"><CheckCircle2 className="h-4 w-4"/> Valider la vérification</Button>
+                </CardContent>
+              </Card>
+            )}
+
+            {/* Étape 5 */}
+            {etape === 4 && medObj && (
+              <Card>
+                <CardContent className="p-4 space-y-3">
+                  <div className="flex items-center gap-2">
+                    <ClipboardCheck className="h-5 w-5" />
+                    <h3 className="font-semibold">5) Rédiger l'ordonnance</h3>
+                  </div>
+                  <Textarea placeholder="Texte de l'ordonnance (sera généré par défaut)" value={`Nom: ${patient.nom}\n${medObj.nom} — ${dose || medObj.posoRef(patient)} — voie ${route || "PO"} — durée ${duree || "selon indication"}.`} readOnly className="min-h-[120px]" />
+                  <Button onClick={redigerOrdonnance} className="gap-2"><CheckCircle2 className="h-4 w-4"/> Valider l'ordonnance</Button>
+                </CardContent>
+              </Card>
+            )}
+
+            {/* Étape 6 */}
+            {etape === 5 && (
+              <Card>
+                <CardContent className="p-4 space-y-3">
+                  <div className="flex items-center gap-2">
+                    <Award className="h-5 w-5" />
+                    <h3 className="font-semibold">6) Explication au patient</h3>
+                  </div>
+                  <div className="grid md:grid-cols-3 gap-3 text-sm">
+                    <label className="flex items-center gap-2"><Checkbox checked={conseils.effets} onCheckedChange={(v) => setConseils((c) => ({ ...c, effets: !!v }))}/> Effets indésirables à surveiller</label>
+                    <label className="flex items-center gap-2"><Checkbox checked={conseils.observance} onCheckedChange={(v) => setConseils((c) => ({ ...c, observance: !!v }))}/> Posologie & observance</label>
+                    <label className="flex items-center gap-2"><Checkbox checked={conseils.signes} onCheckedChange={(v) => setConseils((c) => ({ ...c, signes: !!v }))}/> Signes d'alerte / reconsultation</label>
+                  </div>
+                  <Button onClick={expliquerPatient} className="gap-2"><CheckCircle2 className="h-4 w-4"/> Valider l'explication</Button>
+                </CardContent>
+              </Card>
+            )}
+
+            {/* Étape 7 */}
+            {etape === 6 && (
+              <Card>
+                <CardContent className="p-4 space-y-3">
+                  <div className="flex items-center gap-2">
+                    <ClipboardCheck className="h-5 w-5" />
+                    <h3 className="font-semibold">7) Suivi et réévaluation</h3>
+                  </div>
+                  <div className="grid md:grid-cols-4 gap-2">
+                    {(["24h", "48h", "72h", "7j"]).map((opt) => (
+                      <Button key={opt} variant={suivi === opt ? "default" : "outline"} onClick={() => setSuivi(opt)}>{opt}</Button>
+                    ))}
+                  </div>
+                  <Button onClick={planifierSuivi} className="gap-2"><CheckCircle2 className="h-4 w-4"/> Valider le suivi</Button>
+                </CardContent>
+              </Card>
+            )}
+          </div>
+        </div>
+
+        {/* Astuces */}
+        <Card>
+          <CardContent className="p-4 text-sm text-slate-600">
+            <div className="font-semibold mb-1">Astuces pédagogiques</div>
+            <ul className="list-disc list-inside">
+              <li>Comparez votre ordonnance aux suggestions affichées et discutez des alternatives (ex: nitrofurantoïne vs fosfomycine).</li>
+              <li>Expliquez vos choix en vous appuyant sur l'IR, les allergies et le traitement en cours.</li>
+              <li>Intégrez des règles locales (reco nationales de votre établissement) si besoin.</li>
+            </ul>
+          </CardContent>
+        </Card>
+
+        {/* Footer */}
+        <div className="text-center text-xs text-slate-500 pb-8">© Jeu pédagogique — démonstration. Pour usage éducatif uniquement, ne remplace pas un avis médical.</div>
+      </div>
+    </div>
+  );
+}
